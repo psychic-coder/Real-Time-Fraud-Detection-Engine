@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Virtualenv
+.venv/
+venv/
+
+# Env / secrets
+.env
+!.env.example
+
+# Data (large CSVs); keep test fixtures
+data/
+*.csv
+!tests/**/*.csv

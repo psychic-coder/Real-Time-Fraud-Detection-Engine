@@ -1,0 +1,6 @@
+fastapi
+uvicorn[standard]
+neo4j
+redis
+pydantic
+pydantic-settings

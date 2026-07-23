@@ -1,0 +1,21 @@
+# ============================================================================
+# Minimal local-dev overlay for low-spec machines.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.minimal.yml up --build
+#
+# Trade-off: Neo4j heap/pagecache are trimmed hard, GDS still loads. The
+# graph layer works but Louvain on large graphs will be slower. Everything
+# else is unchanged. This file is NOT auto-applied (it is not an override.yml),
+# so the default `docker compose up` still uses full resources.
+# ============================================================================
+services:
+  neo4j:
+    environment:
+      NEO4J_server_memory_heap_initial__size: "256m"
+      NEO4J_server_memory_heap_max__size: "256m"
+      NEO4J_server_memory_pagecache_size: "256m"
+
+  # Lower simulator load so the pipeline keeps up on constrained CPUs.
+  simulator:
+    environment:
+      TPS: "10"

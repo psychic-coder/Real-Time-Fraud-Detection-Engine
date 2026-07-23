@@ -1,0 +1,19 @@
+# Builds each service's `test` stage under a distinct image tag so it never
+# clobbers the clean `runtime` image used by `docker compose up`.
+# Run: docker compose -f docker-compose.yml -f docker-compose.test.yml run --build --rm <svc> <pytest|npm test>
+services:
+  simulator:
+    image: fraud-detection-engine-simulator-test
+    build: { target: test }
+  scoring-service:
+    image: fraud-detection-engine-scoring-service-test
+    build: { target: test }
+  graph-service:
+    image: fraud-detection-engine-graph-service-test
+    build: { target: test }
+  similarity-service:
+    image: fraud-detection-engine-similarity-service-test
+    build: { target: test }
+  orchestrator:
+    image: fraud-detection-engine-orchestrator-test
+    build: { target: test }

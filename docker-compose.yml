@@ -1,0 +1,201 @@
+name: fraud-detection-engine
+
+# ============================================================================
+# Single-command local dev: `docker compose up --build`.
+# Every service is a container; nothing is installed on the host.
+# A "minimal" profile (see docker-compose.override.yml) trims heavy services.
+# ============================================================================
+
+networks:
+  fraudnet:
+    driver: bridge
+
+volumes:
+  neo4j_data:
+  neo4j_logs:
+  qdrant_storage:
+  redis_data:
+
+services:
+  # -------------------------------------------------------------- infra ----
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks: [fraudnet]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  neo4j:
+    image: neo4j:5.20-community
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${NEO4J_BOLT_PORT:-7687}:7687"
+    environment:
+      NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-fraudpass123}"
+      NEO4J_PLUGINS: '["graph-data-science"]'
+      NEO4J_server_memory_heap_initial__size: "${NEO4J_server_memory_heap_initial__size:-512m}"
+      NEO4J_server_memory_heap_max__size: "${NEO4J_server_memory_heap_max__size:-512m}"
+      NEO4J_server_memory_pagecache_size: "${NEO4J_server_memory_pagecache_size:-512m}"
+      NEO4J_dbms_security_procedures_unrestricted: "gds.*"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+    networks: [fraudnet]
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  qdrant:
+    image: qdrant/qdrant:v1.9.2
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    networks: [fraudnet]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # ------------------------------------------------------------ services ----
+  scoring-service:
+    build:
+      context: ./scoring-service
+      # `up` ships the clean runtime stage; the test overlay selects the `test` stage.
+      target: runtime
+    env_file: [.env]
+    ports:
+      - "${SCORING_PORT:-8001}:8001"
+    networks: [fraudnet]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health').status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  graph-service:
+    build:
+      context: ./graph-service
+      target: runtime
+    env_file: [.env]
+    ports:
+      - "${GRAPH_PORT:-8002}:8002"
+    networks: [fraudnet]
+    depends_on:
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8002/health').status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  similarity-service:
+    build:
+      context: ./similarity-service
+      target: runtime
+    env_file: [.env]
+    ports:
+      - "${SIMILARITY_PORT:-8003}:8003"
+    networks: [fraudnet]
+    depends_on:
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8003/health').status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  orchestrator:
+    build:
+      context: ./orchestrator
+      target: runtime
+    env_file: [.env]
+    ports:
+      - "${ORCHESTRATOR_PORT:-3000}:3000"
+    networks: [fraudnet]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  simulator:
+    build:
+      context: ./simulator
+      target: runtime
+    env_file: [.env]
+    networks: [fraudnet]
+    volumes:
+      # Optional: drop a real PaySim CSV at ./data/paysim.csv and set
+      # PAYSIM_CSV=/data/paysim.csv in .env. Ignored if the dir is empty.
+      - ./data:/data:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_ORCHESTRATOR_WS: "${NEXT_PUBLIC_ORCHESTRATOR_WS:-ws://localhost:3000}"
+        NEXT_PUBLIC_ORCHESTRATOR_HTTP: "${NEXT_PUBLIC_ORCHESTRATOR_HTTP:-http://localhost:3000}"
+    env_file: [.env]
+    ports:
+      - "${FRONTEND_PORT:-3001}:3001"
+    networks: [fraudnet]
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3001 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # -------------------------------------------------------- load testing ----
+  # Behind the `testing` profile so `docker compose up` does NOT start it.
+  # Run: docker compose run --rm k6 run /scripts/k6-load-test.js
+  k6:
+    image: grafana/k6:0.51.0
+    profiles: ["testing"]
+    networks: [fraudnet]
+    environment:
+      SCORING_URL: "http://scoring-service:8001"
+      ORCH_URL: "http://orchestrator:3000"
+    volumes:
+      - ./load-testing:/scripts:ro
